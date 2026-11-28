@@ -31,6 +31,21 @@ On held-out ratings, the model's top-10 recommendations are about **twice as acc
 - `implicit` is built for implicit feedback, so the star ratings are used as **confidence weights**: a higher rating means a stronger signal that the user interacted with the movie.
 - Training produces one 128-dimensional vector per movie. The vectors are exported as a raw `float32` file (`data/item_factors.f32`) that the web server loads.
 
+```python
+# notebooks/01_data_and_training.ipynb: 138,493 users x 26,744 movies, ratings as values
+mat = coo_matrix(
+    (v, (u, i)),
+    shape=(len(user_id_to_idx), len(item_id_to_idx))
+).tocsr()
+
+model = AlternatingLeastSquares(
+    factors=128,
+    regularization=0.12,
+    iterations=25,
+)
+model.fit(mat)
+```
+
 ### 2. Recommending for a new visitor (online, TypeScript)
 A visitor isn't in the training data, so the model has no trained vector for them. The API route (`app/api/recommend/route.ts`) builds one on the fly:
 
@@ -40,6 +55,43 @@ A visitor isn't in the training data, so the model has no trained vector for the
 4. The top 600 are enriched with TMDB metadata: poster, year, runtime, language, genres and director.
 
 Scoring the whole catalog takes milliseconds and needs no retraining, which is what makes a live demo possible. The evaluation below checks that this shortcut doesn't cost accuracy.
+
+The core of it, from `app/api/recommend/route.ts`:
+
+```ts
+function buildUserVector(ratings: RatingInput[]) {
+  // Weighted average of item vectors using centered ratings: w = rating - 3
+  const u = new Float32Array(cols);
+  let denom = 0;
+
+  for (const r of ratings) {
+    const idx = movieIdToIndex.get(r.movieId);
+    if (idx === undefined) continue;
+
+    const w = r.rating - 3.0;
+    if (w === 0) continue;
+
+    denom += Math.abs(w);
+
+    const base = idx * cols;
+    for (let j = 0; j < cols; j++) {
+      u[j] += w * itemFactors[base + j];
+    }
+  }
+
+  if (denom > 0) {
+    for (let j = 0; j < cols; j++) u[j] /= denom;
+  }
+  return u;
+}
+```
+
+```ts
+// Score all items, then keep the top 2,500 that the user hasn't rated
+const scores = new Float32Array(rows);
+for (let i = 0; i < rows; i++) scores[i] = dotItemWithUser(i, u);
+const topPool = topKFromScores(scores, TOP_K_POOL, exclude);
+```
 
 ### 3. The website (Next.js)
 - **Onboarding:** 250 well-known movies, picked for diversity across genres and decades (built in notebook 03).
@@ -57,6 +109,26 @@ Notebook: [`notebooks/04_offline_evaluation.ipynb`](notebooks/04_offline_evaluat
 - **Relevant:** a held-out movie the user rated **4 stars or higher**.
 - **Test users:** 10,000 users sampled at random from those with at least one relevant held-out movie.
 - **Recommendations:** each method returns 10 movies the user hasn't rated in the training set.
+
+How the split and the metrics are computed (excerpts from the notebook):
+
+```python
+# Per-user random 80/20 split
+rng = np.random.default_rng(SEED)
+ratings["r"] = rng.random(len(ratings))
+ratings["pct"] = ratings.groupby("u")["r"].rank(pct=True)
+test_mask = ratings["pct"].values <= 0.2
+```
+
+```python
+# For each test user: top-10 recommendations vs. their relevant held-out movies
+hit = np.array([i in relset for i in recs], dtype=np.float32)
+n_hit = hit.sum()
+precisions.append(n_hit / K)
+recalls.append(n_hit / len(relset))
+idcg = discounts[:min(len(relset), K)].sum()
+ndcgs.append((hit * discounts).sum() / idcg)
+```
 
 **What the numbers say**
 - **ALS roughly doubles accuracy over popularity:** 2.0x to 2.2x on precision and NDCG. On average, about 2.4 of the website's 10 picks are movies the user went on to rate 4 or 5 stars, compared with 1.1 for the popularity list.
