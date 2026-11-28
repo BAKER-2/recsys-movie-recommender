@@ -18,6 +18,28 @@ type TmdbPayload = {
 
 const TMDB_IMG = "https://image.tmdb.org/t/p";
 
+// The subset of TMDB's /movie/{id}?append_to_response=credits response that we read
+type TmdbMovieResponse = {
+  title?: string;
+  overview?: string;
+  release_date?: string;
+  runtime?: number;
+  original_language?: string;
+  genres?: { name?: string }[];
+  poster_path?: string | null;
+  backdrop_path?: string | null;
+  credits?: { crew?: { job?: string; name?: string }[] };
+};
+
+type PopularMovie = {
+  movieId: number;
+  tmdbId: number | null;
+  title: string;
+  poster: string | null;
+  n_ratings: number;
+  avg_rating: number;
+};
+
 // ============================
 // NEW SPECS
 // ============================
@@ -43,7 +65,7 @@ async function tmdbMovieFull(tmdbId: number): Promise<TmdbPayload | null> {
 
   if (!r.ok) return null;
 
-  const d: any = await r.json();
+  const d: TmdbMovieResponse = await r.json();
 
   let director: string | null = null;
   const crew = d?.credits?.crew || [];
@@ -61,7 +83,7 @@ async function tmdbMovieFull(tmdbId: number): Promise<TmdbPayload | null> {
     runtime: typeof d?.runtime === "number" ? d.runtime : null,
     original_language: d?.original_language ?? null,
     genres: Array.isArray(d?.genres)
-      ? d.genres.map((g: any) => g?.name).filter(Boolean)
+      ? d.genres.map((g) => g?.name).filter((n): n is string => Boolean(n))
       : null,
     director,
     poster_url: d?.poster_path ? `${TMDB_IMG}/w342${d.poster_path}` : null,
@@ -254,15 +276,23 @@ async function mapWithLimit<T, R>(
 }
 
 export async function GET() {
-  // Homepage uses a static file, but return ONLY 50 for your new spec
-  const p = path.join(process.cwd(), "data", "recs_top100.json");
-  const raw = fs.readFileSync(p, "utf-8");
-  const recs = JSON.parse(raw);
+  // Homepage carousel: the 80 highest-rated popular movies (Bayesian-weighted average,
+  // built in notebook 01). Not personalized.
+  const p = path.join(process.cwd(), "data", "home_popular_80.json");
+  const popular: PopularMovie[] = JSON.parse(fs.readFileSync(p, "utf-8"));
+  const recs = popular.map((m) => ({
+    movieId: m.movieId,
+    tmdbId: m.tmdbId,
+    title: m.title,
+    poster_url: m.poster ?? null,
+    n_ratings: m.n_ratings,
+    avg_rating: m.avg_rating,
+  }));
   return NextResponse.json({
     ok: true,
-    mode: "static",
-    count: Math.min(50, recs.length),
-    recs: recs.slice(0, 50),
+    mode: "popular",
+    count: recs.length,
+    recs,
   });
 }
 

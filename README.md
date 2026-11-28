@@ -1,159 +1,152 @@
-# 🎬 Personalized Movie Recommender System
+# Personalized Movie Recommender
 
-A full-stack, web-based **personalized movie recommendation system** built using **collaborative filtering (ALS matrix factorization)** trained on the **MovieLens 20M dataset**, enriched with **TMDB metadata**, and deployed as a public interactive website.
+A web app that recommends movies from a few ratings. It uses **collaborative filtering (ALS matrix factorization)** trained on the **MovieLens 20M** dataset, with posters and details from **TMDB**.
 
-🔗 [**Live Demo** ](https://recsys-movie-recommender.vercel.app) 
+**Live demo: [recsys-movie-recommender.vercel.app](https://recsys-movie-recommender.vercel.app)**
 
-
----
-
-## 📌 Project Overview
-
-This project implements an end-to-end recommender system that:
-- Learns user preferences from explicit ratings
-- Generates personalized movie recommendations
-- Allows interactive filtering and real-time refinement
-- Is accessible via a public web interface
-
-The goal of the project is **not commercialization**, but to demonstrate a **practical, theoretically grounded recommender system** aligned with concepts covered in a recommender systems course.
+| Home | Rating movies |
+|---|---|
+| ![Home page](docs/home.jpg) | ![Rating page](docs/rate.jpg) |
 
 ---
 
-## 🧠 Recommender System Methodology
+## Results at a glance
 
-### Model: Collaborative Filtering (ALS)
+On held-out ratings, the model's top-10 recommendations are about **twice as accurate as recommending the most popular movies**. The quick method the website uses for new visitors performs as well as the fully trained user vectors. Details are in [Evaluation](#evaluation).
 
-- **Algorithm:** Alternating Least Squares (ALS)
-- **Training data:** MovieLens 20M (≈20 million ratings, ≈27k movies)
-- **Latent dimension:** 128
-- **Objective:** Factorize the user–item interaction matrix into latent embeddings
-
-Each movie is represented as a latent vector.  
-A user preference vector is constructed dynamically at inference time from the user’s ratings.
-
-### User Vector Construction
-- Ratings are **mean-centered** (rating − 3)
-- User vector = weighted average of rated movie vectors
-- Final recommendation score = **dot product** between user vector and item vectors
-
-This ensures:
-- Personalized ranking
-- Exclusion of already-rated items
-- Generalization to unseen users (cold-start handled via onboarding ratings)
+| Method | Precision@10 | Recall@10 | NDCG@10 | Hit rate@10 | Catalog coverage |
+|---|---|---|---|---|---|
+| Popularity baseline | 0.110 | 0.102 | 0.147 | 52.4% | 0.3% |
+| ALS, trained user vectors | 0.221 | 0.232 | 0.304 | 79.0% | 6.1% |
+| **ALS, website method (all ratings)** | **0.237** | **0.234** | **0.325** | 77.3% | 4.4% |
+| ALS, website method (15 ratings) | 0.144 | 0.171 | 0.209 | 67.2% | 5.2% |
 
 ---
 
-## 🔍 Recommendation Pool Strategy
+## How it works
 
-- The system computes a **ranked pool of the top 2,500 movies** per user
-- Only **50 recommendations are displayed at a time**
-- Filters dynamically scan further down the ranked list to always maintain 50 results
+### 1. Training (offline, Python)
+- **Data:** MovieLens 20M, with 20,000,263 ratings from 138,493 users on 26,744 movies.
+- **Model:** Alternating Least Squares from the [`implicit`](https://github.com/benfred/implicit) library, with 128 latent factors, regularization 0.12 and 25 iterations.
+- `implicit` is built for implicit feedback, so the star ratings are used as **confidence weights**: a higher rating means a stronger signal that the user interacted with the movie.
+- Training produces one 128-dimensional vector per movie. The vectors are exported as a raw `float32` file (`data/item_factors.f32`) that the web server loads.
 
-This design ensures:
-- Filtering does not reduce recommendation count
-- Rankings remain consistent with the learned model
-- Smooth user experience even with strict filters
+### 2. Recommending for a new visitor (online, TypeScript)
+A visitor isn't in the training data, so the model has no trained vector for them. The API route (`app/api/recommend/route.ts`) builds one on the fly:
 
----
+1. Each rating gets a weight of **rating − 3**. A 5 becomes +2, a 1 becomes −2, and a 3 is neutral and ignored.
+2. The user vector is the weighted average of the rated movies' vectors. Liked movies pull it toward them and disliked movies push it away.
+3. Every movie in the catalog is scored with a dot product, and a min-heap keeps the **top 2,500**. Movies the user already rated are excluded.
+4. The top 600 are enriched with TMDB metadata: poster, year, runtime, language, genres and director.
 
-## 🎛️ User-Side Features
+Scoring the whole catalog takes milliseconds and needs no retraining, which is what makes a live demo possible. The evaluation below checks that this shortcut doesn't cost accuracy.
 
-### Onboarding
-- Users rate a curated, diverse set of movies
-- Ratings are stored locally (no account required)
-
-### Recommendation Filters
-- **Decade**
-- **Runtime**
-  - Short movies (< 100 min)
-  - Long movies (> 160 min)
-- **Language**
-- **Genre**
-
-### Interaction
-- Ranked recommendations (1–50)
-- “Watched” button removes a movie from the list
-- Rankings automatically shift and refill from the pool
-- Rated and watched movies are always excluded
+### 3. The website (Next.js)
+- **Onboarding:** 250 well-known movies, picked for diversity across genres and decades (built in notebook 03).
+- **Results:** a ranked list of 50. You can filter by decade, runtime, language and genre, and mark movies as watched. The list refills from further down your ranking.
+- Ratings stay in your browser's local storage. There are no accounts.
 
 ---
 
-## 🖥️ Web Application Stack
+## Evaluation
 
-### Frontend
-- **Next.js (App Router)**
-- **React**
-- **Tailwind CSS**
-- Fully client-side interaction
-- Responsive UI with posters, carousel, and animations
+Notebook: [`notebooks/04_offline_evaluation.ipynb`](notebooks/04_offline_evaluation.ipynb). All numbers in this README come from that notebook's saved output.
 
-### Backend (API Routes)
-- Loads pretrained ALS item factors
-- Computes user vectors and scores in real time
-- Efficient top-K selection using a heap
-- TMDB enrichment with concurrency limiting and caching
+**Setup**
+- **Split:** for every user, a random 20% of their ratings is held out (seed 42). ALS is retrained on the other 80% with the same hyperparameters as the deployed model.
+- **Relevant:** a held-out movie the user rated **4 stars or higher**.
+- **Test users:** 10,000 users sampled at random from those with at least one relevant held-out movie.
+- **Recommendations:** each method returns 10 movies the user hasn't rated in the training set.
 
-### External APIs
-- **TMDB API** for:
-  - Posters
-  - Runtime
-  - Director
-  - Genres
-  - Language
-  - Overview
+**What the numbers say**
+- **ALS roughly doubles accuracy over popularity:** 2.0x to 2.2x on precision and NDCG. On average, about 2.4 of the website's 10 picks are movies the user went on to rate 4 or 5 stars, compared with 1.1 for the popularity list.
+- **The website shortcut works.** Building a user vector by averaging rated movies scores the same or slightly better than the user vectors learned during training (NDCG 0.325 vs 0.304). So the live site loses nothing by skipping retraining.
+- **More ratings help.** With only 15 ratings per user, about what a visitor gives during onboarding, the model still beats popularity by 30% on precision and 42% on NDCG, but it falls well short of using all ratings. That's why the rating page encourages 10 or more.
+- **Personalization means variety.** The popularity baseline only ever recommends 0.3% of the catalog, about 70 movies. ALS recommendations cover 17 to 23 times as much.
 
 ---
 
-## 🚀 Deployment
+## Limitations
 
-- Deployed on **Vercel**
-- Publicly accessible URL
-- No authentication required
-- Environment variables used for secure API keys
+- **Ratings as confidence.** In training, the `implicit` library treats every rating, even a 1-star, as a positive interaction. Low ratings only push the user away at recommendation time, through the rating − 3 weight. An explicit-feedback model might use negative ratings better.
+- **Filters only search the top 600.** Only the top 600 of the 2,500-movie pool get TMDB metadata, to stay within TMDB's rate limits. Filters can only match movies in that top 600, so a strict combination of filters can return fewer than 50 results.
+- **No hyperparameter tuning.** The settings (128 factors, regularization 0.12, 25 iterations) were chosen once, not tuned with a search.
+- **Evaluation design.** The split is random, not time-based, and test users have far more ratings (about 116 on average) than a site visitor. Results come from one seed and a 10,000-user sample.
+- **Catalog ends in 2015.** MovieLens 20M stops in March 2015, so newer movies can't be recommended. Movies with very few ratings have weak vectors.
+- **Notebooks assume Colab.** Notebooks 01 to 03 read from and write to Google Drive. The exported outputs are committed in `data/`, so the website runs without re-running them.
 
 ---
 
-## 📂 Repository Structure
+## Run it locally
 
+Requires Node.js 20 or newer.
+
+```bash
+git clone https://github.com/BAKER-2/recsys-movie-recommender.git
+cd recsys-movie-recommender
+npm install
+cp .env.example .env.local   # then paste your free TMDB API key into .env.local
+npm run dev                  # open http://localhost:3000
+```
+
+Without a TMDB key, recommendations still work but have no posters or metadata.
+
+To reproduce the evaluation (Python 3.10+, 8 GB RAM recommended, a few minutes on a laptop):
+
+```bash
+pip install -r notebooks/requirements.txt
+jupyter execute notebooks/04_offline_evaluation.ipynb   # downloads MovieLens 20M on first run
+```
+
+---
+
+## Repository structure
+
+```text
 .
 ├── app/
-│   ├── page.tsx          # Homepage (carousel + navigation)
-│   ├── rate/             # Rating interface
-│   ├── results/          # Recommendations + filters
-│   └── api/recommend/    # Recommendation API
-├── data/
-│   ├── item_factors.f32
-│   ├── movie_ids.json
-│   ├── movieId_to_tmdb.json
-│   └── pretrained assets
+│   ├── page.tsx                 # Home: intro + popular movies carousel
+│   ├── rate/page.tsx            # Onboarding: rate movies
+│   ├── results/page.tsx         # Ranked recommendations + filters
+│   ├── api/recommend/route.ts   # Builds the user vector, scores all movies, enriches with TMDB
+│   ├── components/              # Header and footer
+│   └── lib/                     # Formatting and local-storage helpers
+├── data/                        # Model outputs loaded by the API
+│   ├── item_factors.f32         # 26,744 x 128 movie vectors (float32)
+│   ├── item_factors_shape.json
+│   ├── movie_ids.json           # row index -> MovieLens movieId
+│   ├── movieId_to_tmdb.json     # MovieLens movieId -> TMDB id
+│   └── home_popular_80.json     # Homepage carousel
+├── notebooks/
+│   ├── 01_data_and_training.ipynb    # Load MovieLens 20M, train ALS
+│   ├── 02_recommender_serving.ipynb  # Prototype of the recommendation step
+│   ├── 03_web_export.ipynb           # Export model + build the onboarding list
+│   ├── 04_offline_evaluation.ipynb   # Offline evaluation vs popularity baseline
+│   └── requirements.txt              # Python packages for the notebooks
 ├── public/
-│   ├── onboarding_250_diverse.json
-│   └── images/
-├── README.md
-└── package.json
+│   ├── onboarding_250_diverse.json   # Movies shown on the rating page
+│   └── images/bg.jpg
+└── docs/                        # README screenshots
+```
 
 ---
 
-## 🧪 Academic Concepts Demonstrated
+## Tech stack
 
-- Collaborative filtering
-- Matrix factorization
-- Latent factor models
-- Cold-start mitigation
-- Ranking vs filtering separation
-- Offline training + online inference
-- Evaluation by interaction rather than static metrics
+- **Modeling:** Python, Polars, pandas, NumPy, SciPy, `implicit` (ALS), Google Colab
+- **Web:** Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS 4
+- **Data sources:** [MovieLens 20M](https://grouplens.org/datasets/movielens/20m/) (GroupLens) and the [TMDB API](https://www.themoviedb.org/documentation/api)
+- **Hosting:** Vercel
 
 ---
 
-## 👤 Authors
+## Authors
 
 - **Baker Husein**
-- **Izla Haoues**
+- **Isla Haoues**
 
----
+Built as the final project for a recommender systems course.
 
-## 📎 Notes
+## License and data
 
-This project was developed as a **final course project** for a recommender systems class.  
-All design decisions prioritize **clarity, correctness, and alignment with theory** over production-scale optimization.
+The code is MIT licensed (see [LICENSE](LICENSE)). MovieLens data is provided by GroupLens under its own [terms of use](https://files.grouplens.org/datasets/movielens/ml-20m-README.html). This product uses the TMDB API but is not endorsed or certified by TMDB.

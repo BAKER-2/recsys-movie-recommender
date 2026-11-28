@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { prettyTitle } from "../lib/format";
+import { useStored, writeStored } from "../lib/storage";
 
 type Movie = {
   movieId: number;
@@ -8,249 +10,221 @@ type Movie = {
   poster_url: string | null;
   year: number | null;
   director: string | null;
-  overview?: string | null;
+  genres_ml?: string | null;
 };
 
 type RatingsMap = Record<number, number>;
+const NO_RATINGS: RatingsMap = {};
 
-function Star({ filled }: { filled: boolean }) {
-  return <span className={filled ? "text-yellow-400" : "text-zinc-600"}>★</span>;
-}
+const TARGET = 10; // ratings we suggest before generating
+const LABELS = ["", "Hated it", "Didn't like it", "It was OK", "Liked it", "Loved it"];
 
 export default function RatePage() {
   const [movies, setMovies] = useState<Movie[]>([]);
-  const [ratings, setRatings] = useState<RatingsMap>({});
+  const [ratings, setRatings] = useStored<RatingsMap>("ratings_v1", NO_RATINGS);
   const [loading, setLoading] = useState(true);
-
-  // how many movies are currently shown
+  const [generating, setGenerating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [visibleCount, setVisibleCount] = useState(20);
 
-  // Load onboarding movies
   useEffect(() => {
     fetch("/onboarding_250_diverse.json")
       .then((r) => r.json())
-      .then((data) => {
-        setMovies(data);
-        setLoading(false);
-      });
+      .then((data) => setMovies(data))
+      .finally(() => setLoading(false));
   }, []);
 
-  // Load ratings from localStorage
-  useEffect(() => {
-    const raw = localStorage.getItem("ratings_v1");
-    if (raw) setRatings(JSON.parse(raw));
-  }, []);
+  const ratedCount = Object.keys(ratings).length;
+  // A 3-star rating has weight 0 in the user vector, so at least one non-3 rating is needed
+  const informative = Object.values(ratings).some((v) => v !== 3);
+  const canGenerate = ratedCount > 0 && informative && !generating;
+  const progress = Math.min(100, (ratedCount / TARGET) * 100);
 
-  // Persist ratings
-  useEffect(() => {
-    localStorage.setItem("ratings_v1", JSON.stringify(ratings));
-  }, [ratings]);
-
-  const ratedCount = useMemo(() => Object.keys(ratings).length, [ratings]);
-
-  function setRating(movieId: number, value: number) {
-    setRatings((prev) => ({ ...prev, [movieId]: value }));
-  }
-
-  function clearRatings() {
-    setRatings({});
-  }
-
-  const visibleMovies = useMemo(() => {
-    return movies.slice(0, Math.min(visibleCount, movies.length));
-  }, [movies, visibleCount]);
-
+  const visibleMovies = useMemo(() => movies.slice(0, Math.min(visibleCount, movies.length)), [movies, visibleCount]);
   const canLoadMore = visibleCount < movies.length;
 
+  function setRating(movieId: number, value: number) {
+    const copy = { ...ratings };
+    if (copy[movieId] === value) delete copy[movieId]; // click the same star again to clear
+    else copy[movieId] = value;
+    setRatings(copy);
+  }
+
   async function generate() {
-    const payload = Object.entries(ratings).map(([movieId, rating]) => ({
-      movieId: Number(movieId),
-      rating: Number(rating),
-    }));
-
-    const res = await fetch("/api/recommend", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ratings: payload }),
-    });
-
-    const data = await res.json();
-
-    // Store a BIG pool (e.g., top 2500) so filters/watched can still keep 50 results
-    localStorage.setItem(
-      "personalized_recs_pool_v1",
-      JSON.stringify(data.recs || [])
-    );
-
-    // Optional: clear watched when generating new recommendations
-    localStorage.removeItem("watched_v1");
-
-    window.location.href = "/results";
+    if (!canGenerate) return;
+    setGenerating(true);
+    setError(null);
+    try {
+      const payload = Object.entries(ratings).map(([movieId, rating]) => ({
+        movieId: Number(movieId),
+        rating: Number(rating),
+      }));
+      const res = await fetch("/api/recommend", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ratings: payload }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      // Store the full ranked pool so filters and "watched" can keep refilling the list
+      writeStored("personalized_recs_pool_v1", data.recs || []);
+      writeStored("watched_v1", null);
+      window.location.href = "/results";
+    } catch {
+      setError("Something went wrong while generating recommendations. Please try again.");
+      setGenerating(false);
+    }
   }
 
-  if (loading) {
-    return (
-      <main className="min-h-screen flex items-center justify-center text-white">
-        <p className="text-lg">Loading onboarding movies…</p>
-      </main>
-    );
-  }
+  const hint =
+    ratedCount === 0
+      ? "Rate a few movies you've seen. Skip the ones you haven't."
+      : !informative
+      ? "3 stars is neutral and doesn't move the model. Rate at least one movie higher or lower."
+      : ratedCount < TARGET
+      ? `Good start. ${TARGET - ratedCount} more rating${TARGET - ratedCount === 1 ? "" : "s"} will sharpen your results.`
+      : "Great, that's plenty. Rate more for even better picks, or generate now.";
 
   return (
-    <main className="min-h-screen text-white">
-      {/* Top nav */}
-      <div className="border-b border-zinc-800">
-        <div className="mx-auto max-w-6xl px-6 py-4 flex items-center gap-6">
-          <a href="/" className="hover:text-zinc-300">
-            Home
-          </a>
-          <a href="/rate" className="font-semibold hover:text-zinc-300">
-            Rate
-          </a>
-          <a href="/results" className="hover:text-zinc-300">
-            Results
-          </a>
-        </div>
-      </div>
-
-      {/* Sticky header */}
-      <div className="sticky top-0 z-20 border-b border-zinc-800 bg-black/60 backdrop-blur">
-        <div className="mx-auto max-w-6xl px-6 py-4 flex items-center justify-between">
-          <div>
-            <h1 className="text-2xl font-bold">Rate movies</h1>
-            <p className="text-sm text-zinc-300">
-              Rate as many as you can — more ratings = better personalization.
-            </p>
-            <p className="text-xs text-zinc-400 mt-1">
-              Showing {visibleMovies.length} / / {movies.length}
-            </p>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <span className="text-sm text-zinc-200">
-              Rated: <span className="font-semibold">{ratedCount}</span>
-            </span>
-
-            <button
-              onClick={clearRatings}
-              className="rounded-md border border-zinc-700 px-3 py-2 text-sm hover:bg-zinc-900"
-            >
-              Clear
-            </button>
-
-            <a
-              href="/"
-              className="rounded-md bg-white text-black px-3 py-2 text-sm font-semibold hover:bg-zinc-200"
-            >
-              Back home
-            </a>
-          </div>
-        </div>
-      </div>
-
-      {/* Grid */}
-      <div className="mx-auto max-w-6xl px-6 py-8">
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-4">
-          {visibleMovies.map((m) => {
-            const current = ratings[m.movieId] ?? 0;
-
-            return (
+    <main className="text-white">
+      {/* Sticky progress + action bar */}
+      <div className="sticky top-[57px] z-20 border-b border-white/10 bg-black/60 backdrop-blur-md">
+        <div className="mx-auto flex max-w-6xl flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-baseline gap-3">
+              <h1 className="text-xl font-bold sm:text-2xl">Rate movies</h1>
+              <span className="text-sm text-zinc-400">
+                <span className="font-semibold text-white">{ratedCount}</span> rated
+              </span>
+            </div>
+            <div className="mt-2 h-1.5 w-full max-w-md overflow-hidden rounded-full bg-white/10">
               <div
-                key={m.movieId}
-                className="rounded-xl overflow-hidden bg-zinc-900/60 border border-zinc-800 hover:border-zinc-600 transition"
-              >
-                {m.poster_url ? (
-                  <img
-                    src={m.poster_url}
-                    alt={m.title}
-                    className="w-full h-auto"
-                    loading="lazy"
-                  />
-                ) : (
-                  <div className="h-64 flex items-center justify-center bg-zinc-800">
-                    No image
-                  </div>
-                )}
-
-                <div className="p-3">
-                  <div className="text-sm font-semibold leading-tight">
-                    {m.title}
-                  </div>
-
-                  <div className="text-xs text-zinc-400 mt-1">
-                    {m.year ? m.year : ""}
-                    {m.director ? ` • ${m.director}` : ""}
-                  </div>
-
-                  <div className="mt-3 flex items-center justify-between">
-                    <div className="flex gap-1 text-lg">
-                      {[1, 2, 3, 4, 5].map((v) => (
-                        <button
-                          key={v}
-                          onClick={() => setRating(m.movieId, v)}
-                          className="leading-none"
-                          aria-label={`Rate ${v}`}
-                        >
-                          <Star filled={v <= current} />
-                        </button>
-                      ))}
-                    </div>
-
-                    {current > 0 && (
-                      <button
-                        onClick={() => {
-                          const copy = { ...ratings };
-                          delete copy[m.movieId];
-                          setRatings(copy);
-                        }}
-                        className="text-xs text-zinc-400 hover:text-white"
-                      >
-                        remove
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-
-        {/* Actions */}
-        <div className="mt-8 rounded-xl border border-zinc-800 bg-zinc-950/70 p-5">
-          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-            <div>
-              <div className="text-lg font-semibold">Next step</div>
-              <div className="text-sm text-zinc-400">
-                Option 1: load 10 more movies to rate. Option 2: generate
-                recommendations (rated movies will be excluded).
-              </div>
+                className="h-full rounded-full bg-gradient-to-r from-amber-300 to-rose-500 transition-all duration-500"
+                style={{ width: `${progress}%` }}
+              />
             </div>
+            <p className="mt-2 text-xs text-zinc-400">{hint}</p>
+          </div>
 
-            <div className="flex flex-col sm:flex-row gap-3">
+          <div className="flex shrink-0 items-center gap-2">
+            {ratedCount > 0 && (
               <button
-                onClick={() =>
-                  setVisibleCount((v) => Math.min(v + 10, movies.length))
-                }
-                disabled={!canLoadMore}
-                className={`rounded-md px-4 py-2 text-sm font-semibold ${
-                  canLoadMore
-                    ? "border border-zinc-700 hover:bg-zinc-900"
-                    : "border border-zinc-800 text-zinc-500 cursor-not-allowed"
-                }`}
+                onClick={() => setRatings({})}
+                className="rounded-full px-4 py-2 text-sm text-zinc-400 transition hover:text-white"
               >
-                Rate 10 more
+                Clear
               </button>
-
-              <button
-                onClick={generate}
-                className="rounded-md bg-white text-black px-4 py-2 text-sm font-semibold hover:bg-zinc-200"
-              >
-                Generate recommendations
-              </button>
-            </div>
+            )}
+            <button
+              onClick={generate}
+              disabled={!canGenerate}
+              className={`flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-semibold transition ${
+                canGenerate ? "bg-white text-black hover:bg-zinc-200" : "cursor-not-allowed bg-white/10 text-zinc-500"
+              }`}
+            >
+              {generating && (
+                <span className="h-4 w-4 animate-spin rounded-full border-2 border-black/30 border-t-black" />
+              )}
+              {generating ? "Scoring 26,744 movies…" : "Get recommendations"}
+            </button>
           </div>
         </div>
+        {error && <p className="mx-auto max-w-6xl px-4 pb-3 text-sm text-rose-400 sm:px-6">{error}</p>}
+      </div>
+
+      <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
+        {loading ? (
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+            {Array.from({ length: 10 }).map((_, i) => (
+              <div key={i} className="aspect-[2/3] animate-pulse rounded-2xl bg-white/10" />
+            ))}
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+            {visibleMovies.map((m) => (
+              <RateCard key={m.movieId} m={m} value={ratings[m.movieId] ?? 0} onRate={setRating} />
+            ))}
+          </div>
+        )}
+
+        {!loading && (
+          <div className="mt-10 flex flex-col items-center gap-2">
+            <button
+              onClick={() => setVisibleCount((v) => Math.min(v + 10, movies.length))}
+              disabled={!canLoadMore}
+              className={`rounded-full px-6 py-3 text-sm font-semibold transition ${
+                canLoadMore ? "border border-white/20 bg-white/5 hover:bg-white/10" : "cursor-not-allowed text-zinc-500"
+              }`}
+            >
+              {canLoadMore ? "Show 10 more movies" : "That's all 250"}
+            </button>
+            <p className="text-xs text-zinc-500">
+              Showing {visibleMovies.length} of {movies.length}
+            </p>
+          </div>
+        )}
       </div>
     </main>
+  );
+}
+
+function RateCard({ m, value, onRate }: { m: Movie; value: number; onRate: (id: number, v: number) => void }) {
+  const [hover, setHover] = useState(0);
+  const [imgOk, setImgOk] = useState(true);
+  const title = prettyTitle(m.title);
+  const shown = hover || value;
+
+  return (
+    <div
+      className={`group overflow-hidden rounded-2xl border bg-zinc-900/70 transition duration-300 ${
+        value ? "border-amber-400/60 shadow-lg shadow-amber-500/10" : "border-white/10 hover:border-white/25"
+      }`}
+    >
+      <div className="relative aspect-[2/3] overflow-hidden bg-zinc-800">
+        {m.poster_url && imgOk ? (
+          <img
+            src={m.poster_url}
+            alt={title}
+            className="h-full w-full object-cover transition duration-500 group-hover:scale-105"
+            loading="lazy"
+            onError={() => setImgOk(false)}
+          />
+        ) : (
+          <div className="flex h-full items-center justify-center p-4 text-center text-sm text-zinc-400">{title}</div>
+        )}
+        {value > 0 && (
+          <div className="absolute right-2 top-2 rounded-full bg-amber-400 px-2 py-0.5 text-xs font-bold text-black">
+            {value}★
+          </div>
+        )}
+      </div>
+
+      <div className="p-3">
+        <div className="truncate text-sm font-semibold" title={title}>
+          {title}
+        </div>
+        <div className="mt-0.5 truncate text-xs text-zinc-400">
+          {m.year ?? ""}
+          {m.director ? ` · ${m.director}` : ""}
+        </div>
+
+        <div className="mt-2 flex items-center justify-between" onMouseLeave={() => setHover(0)}>
+          <div className="flex text-xl leading-none">
+            {[1, 2, 3, 4, 5].map((v) => (
+              <button
+                key={v}
+                onClick={() => onRate(m.movieId, v)}
+                onMouseEnter={() => setHover(v)}
+                aria-label={`Rate ${title} ${v} out of 5`}
+                className={`px-0.5 transition ${v <= shown ? "text-amber-400" : "text-zinc-600 hover:text-zinc-400"}`}
+              >
+                ★
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="mt-1 h-4 text-[11px] text-zinc-500">{LABELS[shown]}</div>
+      </div>
+    </div>
   );
 }
