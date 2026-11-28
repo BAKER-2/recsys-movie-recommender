@@ -1,0 +1,9 @@
+# Python packages used by the notebooks (01-03 were run in Google Colab)
+numpy
+pandas
+scipy
+polars
+pyarrow
+requests
+implicit==0.7.3
+jupyter

@@ -1,171 +1,180 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
+import { prettyTitle } from "./lib/format";
+import { useStored, writeStored } from "./lib/storage";
 
 type Movie = {
   movieId: number;
   title?: string | null;
   poster_url?: string | null;
+  avg_rating?: number;
 };
 
-export default function HomePage() {
-  const [hasPersonalized, setHasPersonalized] = useState(false);
-  const [popular, setPopular] = useState<Movie[]>([]);
-  const [ready, setReady] = useState(false);
+const POOL_KEY = "personalized_recs_pool_v1";
+const EMPTY: unknown[] = [];
 
-  useEffect(() => {
-    const raw = localStorage.getItem("personalized_recs_v1");
-    setHasPersonalized(Boolean(raw && raw.length > 5));
-  }, []);
+const STEPS = [
+  {
+    n: "1",
+    title: "Rate a few movies",
+    body: "Pick from 250 well-known films spread across genres and decades. Ten or more ratings works best.",
+  },
+  {
+    n: "2",
+    title: "We build your taste vector",
+    body: "Your ratings are combined with movie embeddings learned by ALS matrix factorization on 20 million MovieLens ratings.",
+  },
+  {
+    n: "3",
+    title: "Get your ranked list",
+    body: "All 26,744 movies are scored against your taste. Filter by decade, runtime, language or genre.",
+  },
+];
+
+export default function HomePage() {
+  const [pool] = useStored<unknown[]>(POOL_KEY, EMPTY);
+  const hasPersonalized = Array.isArray(pool) && pool.length > 0;
+  const [popular, setPopular] = useState<Movie[]>([]);
+  const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
     fetch("/api/recommend")
       .then((r) => r.json())
-      .then((d) => {
-        const recs = (d.recs || []) as Movie[];
-        setPopular(recs);
-      })
-      .catch(() => setPopular([]));
+      .then((d) => setPopular((d.recs || []) as Movie[]))
+      .catch(() => setPopular([]))
+      .finally(() => setLoaded(true));
   }, []);
 
-  const posters = useMemo(() => {
-    // keep only valid TMDB poster URLs
-    return popular
-      .filter((m) => typeof m.poster_url === "string" && m.poster_url.includes("image.tmdb.org"))
-      .slice(0, 60); // limit for fast loads
-  }, [popular]);
+  const posters = useMemo(
+    () => popular.filter((m) => typeof m.poster_url === "string" && m.poster_url.length > 0).slice(0, 40),
+    [popular]
+  );
 
-  // Preload posters once so carousel doesn't show blanks
-  useEffect(() => {
-    if (posters.length === 0) return;
-
-    let done = 0;
-    let cancelled = false;
-
-    setReady(false);
-
-    posters.forEach((m) => {
-      const img = new Image();
-      img.onload = () => {
-        done += 1;
-        if (!cancelled && done >= Math.min(20, posters.length)) setReady(true);
-      };
-      img.onerror = () => {
-        done += 1;
-        if (!cancelled && done >= Math.min(20, posters.length)) setReady(true);
-      };
-      img.src = m.poster_url!;
-    });
-
-    // if network is slow, don't block forever
-    const t = setTimeout(() => {
-      if (!cancelled) setReady(true);
-    }, 1500);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(t);
-    };
-  }, [posters]);
-
-  // Seamless loop
+  // The list is rendered twice so the CSS animation loops seamlessly
   const marqueeItems = useMemo(() => [...posters, ...posters], [posters]);
 
+  function clearPersonalization() {
+    writeStored(POOL_KEY, null);
+    writeStored("watched_v1", null);
+  }
+
   return (
-    <main className="min-h-screen text-white">
-      <div className="mx-auto max-w-6xl px-6 py-10 flex flex-col min-h-screen">
-        {/* Top section */}
-        <div className="pt-6">
-          <h1 className="text-5xl font-bold tracking-tight">
-            Personalized Movie Recommender
-          </h1>
-
-          <p className="mt-6 text-lg text-zinc-300 max-w-2xl">
-            Rate a few movies to generate recommendations using collaborative
-            filtering (ALS matrix factorization trained on MovieLens 20M),
-            enriched with TMDB metadata.
-          </p>
-
-          <div className="mt-8 flex flex-wrap items-center gap-3">
-            <a
-              href="/rate"
-              className="rounded-md bg-white text-black px-5 py-3 text-sm font-semibold hover:bg-zinc-200"
-            >
-              Start rating
-            </a>
-
-            {hasPersonalized && (
-              <a
-                href="/results"
-                className="rounded-md border border-zinc-700 px-5 py-3 text-sm hover:bg-zinc-900"
-              >
-                View personalized
-              </a>
-            )}
-
-            {hasPersonalized && (
-              <button
-                onClick={() => {
-                  localStorage.removeItem("personalized_recs_v1");
-                  window.location.reload();
-                }}
-                className="rounded-md border border-zinc-700 px-5 py-3 text-sm hover:bg-zinc-900"
-              >
-                Clear personalization
-              </button>
-            )}
-          </div>
+    <main className="text-white">
+      {/* Hero */}
+      <section className="mx-auto max-w-6xl px-4 pt-14 pb-10 sm:px-6 sm:pt-20">
+        <div className="inline-flex flex-wrap items-center gap-2 rounded-full border border-white/15 bg-white/5 px-3 py-1 text-xs text-zinc-300">
+          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+          Collaborative filtering · ALS · MovieLens 20M
         </div>
 
-        {/* Bottom: carousel */}
-        <div className="mt-12 flex-1 flex items-end">
-          <div className="w-full">
-            <div className="text-sm text-zinc-300 mb-3">Popular picks</div>
+        <h1 className="mt-5 max-w-3xl text-4xl font-bold leading-tight tracking-tight sm:text-6xl">
+          Find your next favourite{" "}
+          <span className="bg-gradient-to-r from-amber-300 via-orange-400 to-rose-500 bg-clip-text text-transparent">
+            movie
+          </span>
+        </h1>
 
-            {!ready ? (
-              <div className="text-zinc-400">Loading posters…</div>
-            ) : (
-              <div className="relative w-full overflow-hidden">
-                <div className="pointer-events-none absolute inset-0 z-10 bg-gradient-to-r from-black via-transparent to-black" />
+        <p className="mt-5 max-w-2xl text-base text-zinc-300 sm:text-lg">
+          Rate a handful of films and get a personalized ranking of the whole catalog, powered by a matrix
+          factorization model trained on 20 million real ratings. No account needed.
+        </p>
 
-                <div className="marquee-track gap-4 py-6">
-                  {marqueeItems.map((m, idx) => (
-                    <PosterCard key={`${m.movieId}-${idx}`} m={m} />
-                  ))}
-                </div>
+        <div className="mt-8 flex flex-wrap items-center gap-3">
+          <Link
+            href="/rate"
+            className="rounded-full bg-white px-6 py-3 text-sm font-semibold text-black shadow-lg shadow-white/10 transition hover:bg-zinc-200"
+          >
+            Start rating →
+          </Link>
+
+          {hasPersonalized && (
+            <>
+              <Link
+                href="/results"
+                className="rounded-full border border-white/20 bg-white/5 px-6 py-3 text-sm font-semibold transition hover:bg-white/10"
+              >
+                View my recommendations
+              </Link>
+              <button
+                onClick={clearPersonalization}
+                className="rounded-full px-4 py-3 text-sm text-zinc-400 transition hover:text-white"
+              >
+                Start over
+              </button>
+            </>
+          )}
+        </div>
+      </section>
+
+      {/* How it works */}
+      <section className="mx-auto max-w-6xl px-4 sm:px-6">
+        <div className="grid gap-4 sm:grid-cols-3">
+          {STEPS.map((s) => (
+            <div key={s.n} className="rounded-2xl border border-white/10 bg-white/[0.04] p-5 backdrop-blur-sm">
+              <div className="grid h-8 w-8 place-items-center rounded-full bg-white/10 text-sm font-semibold">
+                {s.n}
               </div>
-            )}
+              <h2 className="mt-3 font-semibold">{s.title}</h2>
+              <p className="mt-1 text-sm text-zinc-400">{s.body}</p>
+            </div>
+          ))}
+        </div>
+      </section>
 
-            <div className="mt-2 text-xs text-zinc-400">
-              (Auto-scrolling carousel of popular movies)
+      {/* Popular carousel */}
+      <section className="mt-14">
+        <div className="mx-auto max-w-6xl px-4 sm:px-6">
+          <h2 className="text-lg font-semibold">Highest-rated popular movies</h2>
+          <p className="text-sm text-zinc-400">From MovieLens, by Bayesian-weighted average rating. Not personalized.</p>
+        </div>
+
+        {!loaded ? (
+          <div className="mx-auto mt-6 flex max-w-6xl gap-4 overflow-hidden px-4 sm:px-6">
+            {Array.from({ length: 8 }).map((_, i) => (
+              <div key={i} className="aspect-[2/3] w-[130px] shrink-0 animate-pulse rounded-xl bg-white/10 sm:w-[160px]" />
+            ))}
+          </div>
+        ) : posters.length > 0 ? (
+          <div className="relative mt-4 w-full overflow-hidden">
+            <div className="pointer-events-none absolute inset-y-0 left-0 z-10 w-16 bg-gradient-to-r from-[#07070a] to-transparent sm:w-32" />
+            <div className="pointer-events-none absolute inset-y-0 right-0 z-10 w-16 bg-gradient-to-l from-[#07070a] to-transparent sm:w-32" />
+            <div className="marquee-track gap-4 py-4">
+              {marqueeItems.map((m, idx) => (
+                <PosterCard key={`${m.movieId}-${idx}`} m={m} />
+              ))}
             </div>
           </div>
-        </div>
-      </div>
+        ) : null}
+      </section>
     </main>
   );
 }
 
 function PosterCard({ m }: { m: Movie }) {
   const [ok, setOk] = useState(true);
+  const title = prettyTitle(m.title);
 
   return (
-    <div className="shrink-0 w-[120px] sm:w-[140px] md:w-[170px]">
-      <div className="rounded-xl overflow-hidden border border-zinc-800 bg-zinc-900/60">
-        <div className="aspect-[2/3] w-full bg-zinc-800">
-          {ok && m.poster_url ? (
-            <img
-              src={m.poster_url}
-              alt={m.title ?? "Movie"}
-              className="w-full h-full object-cover"
-              loading="eager"
-              onError={() => setOk(false)}
-            />
-          ) : (
-            <div className="w-full h-full flex items-center justify-center text-zinc-400 text-xs">
-              No poster
-            </div>
-          )}
+    <div className="group w-[130px] shrink-0 sm:w-[160px]">
+      <div className="relative aspect-[2/3] overflow-hidden rounded-xl border border-white/10 bg-zinc-900 shadow-lg shadow-black/40 transition duration-300 group-hover:-translate-y-1 group-hover:border-white/30">
+        {ok && m.poster_url ? (
+          <img
+            src={m.poster_url}
+            alt={title || "Movie poster"}
+            className="h-full w-full object-cover"
+            loading="lazy"
+            onError={() => setOk(false)}
+          />
+        ) : (
+          <div className="flex h-full w-full items-center justify-center p-3 text-center text-xs text-zinc-400">
+            {title}
+          </div>
+        )}
+        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 to-transparent p-2 pt-8 opacity-0 transition group-hover:opacity-100">
+          <div className="text-xs font-semibold leading-tight">{title}</div>
+          {m.avg_rating ? <div className="text-[11px] text-amber-300">★ {m.avg_rating.toFixed(2)} / 5</div> : null}
         </div>
       </div>
     </div>
